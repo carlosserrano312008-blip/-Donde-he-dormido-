@@ -1,0 +1,2 @@
+// Pega aquí los datos de tu proyecto de Firebase (paso 1 de LEEME.md)
+export default { apiKey: "AIzaSyAlisgvlCL68Abj0yJaEQPKkz7IWJhA_K8", authDomain: "donde-he-dormido.firebaseapp.com", projectId: "donde-he-dormido", appId: "1:1066858997689:web:7605ec7c6a2f680c93f868", messagingSenderId: "1066858997689", vapidKey: "BCcnyIk110EPmld06VjY4ZQb4IPDbgGyVMRk3caQLcgHkpEJx8Lx6tsufYEnsF-GdDTpRwcZXnwds8Ar2kwsAJo" };
