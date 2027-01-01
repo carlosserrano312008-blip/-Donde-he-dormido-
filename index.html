@@ -1,0 +1,153 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Dónde he dormido</title>
+<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon.png">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#14173a;color:#fff;font:16px system-ui,sans-serif;padding:calc(env(safe-area-inset-top) + 16px) 14px 100px}
+main{max-width:480px;margin:auto}h1{font-size:1.6rem;margin:0 0 12px;text-transform:capitalize}
+button,input{font:inherit;border:0;border-radius:14px;padding:13px;background:#232859;color:#fff;width:100%;margin-top:8px}
+button{font-weight:700}.on{background:#ffc94d;color:#14173a}
+.row{display:flex;gap:8px;align-items:center}.row>*{flex:1;margin:0}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:5px;margin:10px 0;text-align:center}
+.cal button{margin:0;padding:4px 2px;aspect-ratio:3/4;border-radius:10px;font-size:.65rem;overflow:hidden;display:flex;flex-direction:column;justify-content:space-between;align-items:center;border:2px solid transparent;width:auto;min-width:0}
+.cal button.sel{border-color:#fff}.cal b{font-size:.95rem}.cal span{white-space:nowrap;max-width:100%;overflow:hidden}
+#map{height:55vh;border-radius:18px}.bar{height:10px;border-radius:5px;margin-top:4px}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;gap:6px;padding:8px 8px calc(env(safe-area-inset-bottom) + 8px);background:#14173a;z-index:1000}
+.hero{position:relative;overflow:hidden;border-radius:28px;padding:130px 22px 26px;background:linear-gradient(160deg,#3b2f8f,#14173a)}
+.hero h2{margin:8px 0;font-size:1.5rem}.hero strong{display:block;font-size:2.8rem;line-height:1.1;overflow-wrap:anywhere}.hero small{text-transform:capitalize;opacity:.85}
+.astro{position:absolute;top:24px;right:28px;width:84px;height:84px;border-radius:50%;box-shadow:-22px 10px 0 0 #ffc94d;transform:translate(14px,-6px)}
+.astro.sol{background:#ffc94d;box-shadow:0 0 0 14px #ffc94d44,0 0 0 30px #ffc94d22;transform:none}
+.datos{display:flex;gap:8px;margin-top:10px;text-align:center}.datos div{flex:1;background:#232859;border-radius:18px;padding:12px 4px}.datos b{display:block;font-size:1.8rem;color:#ffc94d}
+.chips{display:grid;grid-template-columns:1fr 1fr;gap:8px}.chips button{margin:0}
+nav button{font-size:.72rem;padding:12px 2px}
+</style></head><body><main id="app">Cargando…</main><nav id="nav" hidden></nav>
+<script type="module">
+import config from "./config.js";
+const F="https://www.gstatic.com/firebasejs/13.5.0/firebase-";
+const [{initializeApp},A,S,M]=await Promise.all(["app","auth","firestore","messaging"].map(n=>import(F+n+".js")));
+const fb=initializeApp(config),auth=A.getAuth(fb),db=S.getFirestore(fb);
+const app=document.getElementById("app"),nav=document.getElementById("nav");
+let uid,me,friends=[],view=null,tab="Inicio",map,pick=null,stops=[];
+const pad=n=>String(n).padStart(2,"0"),iso=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+const hoy=()=>iso(new Date());
+let day=hoy(),month=new Date(day+"T12:00"),year=day.slice(0,4);
+const noches=n=>n+(n===1?" noche":" noches");
+const color=s=>`hsl(${[...s].reduce((a,c)=>a*31+c.charCodeAt(0)>>>0,7)%360} 60% 42%)`;
+function h(tag,props={},...kids){const e=Object.assign(document.createElement(tag),props);e.append(...kids.filter(k=>k!=null&&k!==false));return e}
+const btn=(t,fn,on)=>h("button",{textContent:t,onclick:fn,className:on?"on":""});
+const write=data=>S.setDoc(S.doc(db,"users",uid),data,{merge:true}).catch(()=>alert("No se ha guardado. Revisa la conexión."));
+
+async function avisos(){
+  if(!("Notification" in window)||!("serviceWorker" in navigator))return alert("En iPhone, añade antes la app a la pantalla de inicio y ábrela desde su icono.");
+  try{
+    if(await Notification.requestPermission()!=="granted")return alert("Activa las notificaciones en los ajustes del móvil.");
+    await navigator.serviceWorker.register("sw.js");
+    const token=await M.getToken(M.getMessaging(fb),{vapidKey:config.vapidKey,serviceWorkerRegistration:await navigator.serviceWorker.ready});
+    await write({tokens:S.arrayUnion(token)});localStorage.setItem("aviso","1");alert("Aviso activado en este móvil.");render();
+  }catch{alert("No se ha podido activar el aviso. Revisa la clave vapidKey.")}
+}
+function login(){
+  nav.hidden=true;
+  const n=h("input",{placeholder:"Tu nombre (solo al crear cuenta)"}),e=h("input",{placeholder:"Correo",type:"email"}),p=h("input",{placeholder:"Contraseña (mín. 6)",type:"password"});
+  const fail=()=>alert("No se ha podido. Revisa el correo y la contraseña.");
+  app.replaceChildren(h("h1",{textContent:"Dónde he dormido"}),e,p,btn("Entrar",()=>A.signInWithEmailAndPassword(auth,e.value,p.value).catch(fail),true),n,
+    btn("Crear cuenta",async()=>{if(!n.value.trim())return alert("Escribe tu nombre");try{const c=await A.createUserWithEmailAndPassword(auth,e.value,p.value);await S.setDoc(S.doc(db,"users",c.user.uid),{name:n.value.trim(),viewers:[],sites:{},nights:{}},{merge:true})}catch{fail()}}));
+}
+function siteForm(label,fn){
+  const i=h("input",{placeholder:"Sitio nuevo",maxLength:30});
+  return h("div",{},i,btn(label,()=>{const v=i.value.trim();if(!v)return;fn(Object.keys(me.sites||{}).find(s=>s.toLowerCase()===v.toLowerCase())||v)},true));
+}
+function render(){
+  if(!me)return;
+  if(map){map.remove();map=null}
+  nav.hidden=false;
+  nav.replaceChildren(...["Inicio","Calendario","Mapa","Resumen","Familia"].map(t=>btn(t,()=>{tab=t;render()},t===tab)));
+  const who=view?friends.find(f=>f.id===view):me;
+  if(!who){view=null;return render()}
+  const sites=who.sites||{},nights=who.nights||{};
+  app.replaceChildren();
+  if(view&&tab!=="Familia")app.append(btn("Viendo a "+who.name+" · volver a lo mío",()=>{view=null;render()},true));
+  if(tab==="Inicio"){
+    const t=hoy(),s=nights[t],y=t.slice(0,4),keys=Object.keys(nights).filter(k=>k.startsWith(y));
+    let racha=0;const d=new Date(t+"T12:00");
+    while(s&&nights[iso(d)]===s){racha++;d.setDate(d.getDate()-1)}
+    const hero=h("div",{className:"hero"},h("div",{className:s?"astro sol":"astro"}),
+      h("small",{textContent:new Date().toLocaleDateString("es-ES",{weekday:"long",day:"numeric",month:"long"})}),
+      h("h2",{textContent:s?(view?who.name+" ha despertado en":"Hoy has despertado en"):(view?who.name+" aún no ha apuntado hoy":"¿Dónde te has despertado?")}),
+      s?h("strong",{textContent:s}):null);
+    if(s)hero.style.background=`linear-gradient(160deg,${color(s)},#14173a)`;
+    const dato=(n,txt)=>h("div",{},h("b",{textContent:n}),h("small",{textContent:txt}));
+    app.append(hero,h("div",{className:"datos"},dato(s?keys.filter(k=>nights[k]===s).length:0,"noches aquí"),dato(racha,"seguidas"),dato(keys.length,"apuntadas en "+y)));
+    if(!view){
+      const save=x=>write({sites:{[x]:sites[x]||{}},nights:{[t]:x}});
+      app.append(h("p",{textContent:s?"¿Te has equivocado? Cámbialo:":"Toca tu sitio:"}),h("div",{className:"chips"},...Object.keys(sites).map(x=>btn(x,()=>save(x),s===x))),siteForm("Guardar",save));
+      if(!localStorage.getItem("aviso"))app.append(btn("Activar aviso de las 9 en este móvil",avisos));
+      if(friends.length)app.append(h("p",{textContent:"Tu familia hoy"}),...friends.map(f=>btn(`${f.name}: ${(f.nights||{})[t]||"sin apuntar"}`,()=>{view=f.id;render()})));
+    }
+  }
+  if(tab==="Calendario"){
+    const y=month.getFullYear(),m=month.getMonth(),move=d=>{month=new Date(y,m+d,1,12);render()};
+    const grid=h("div",{className:"cal"},...["L","M","X","J","V","S","D"].map(d=>h("b",{textContent:d})));
+    for(let i=0;i<(new Date(y,m,1).getDay()+6)%7;i++)grid.append(h("i"));
+    for(let d=1;d<=new Date(y,m+1,0).getDate();d++){
+      const k=iso(new Date(y,m,d)),s=nights[k];
+      const c=h("button",{disabled:k>hoy(),className:k===day?"sel":"",onclick:()=>{day=k;render()}},h("b",{textContent:d}),h("span",{textContent:s||""}));
+      if(s)c.style.background=color(s);grid.append(c);
+    }
+    app.append(h("div",{className:"row"},btn("‹",()=>move(-1)),h("h1",{textContent:month.toLocaleDateString("es-ES",{month:"long",year:"numeric"})}),btn("›",()=>move(1))),grid);
+    const label=new Date(day+"T12:00").toLocaleDateString("es-ES",{day:"numeric",month:"long"});
+    app.append(h("p",{textContent:`Despertar del ${label}: ${nights[day]||"sin apuntar"}`}));
+    if(!view){
+      const save=s=>write({sites:{[s]:sites[s]||{}},nights:{[day]:s}});
+      app.append(h("div",{className:"chips"},...Object.keys(sites).map(s=>btn(s,()=>save(s),nights[day]===s))),siteForm("Guardar",save));
+    }
+  }
+  if(tab==="Mapa"){
+    const el=h("div",{id:"map"});app.append(el);
+    map=L.map(el).setView(pick||[40,-3.7],pick?12:5);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{attribution:"© OpenStreetMap"}).addTo(map);
+    for(const [s,p] of Object.entries(sites))if(p.lat!=null)L.circleMarker([p.lat,p.lng],{radius:10,color:"#fff",fillColor:color(s),fillOpacity:1}).addTo(map).bindPopup(h("b",{textContent:s}));
+    if(!view){
+      const mark=s=>{const p=pick;pick=null;write({sites:{[s]:{lat:p.lat,lng:p.lng}}})};
+      map.on("click",e=>{pick=e.latlng;render()});
+      if(pick){L.marker(pick).addTo(map);app.append(h("p",{textContent:"¿Qué sitio está aquí?"}),...Object.keys(sites).map(s=>btn(s,()=>mark(s))),siteForm("Marcar aquí",mark))}
+      else app.append(h("p",{textContent:"Toca el mapa para marcar un sitio."}));
+    }
+  }
+  if(tab==="Resumen"){
+    const years=[...new Set([hoy().slice(0,4),...Object.keys(nights).map(k=>k.slice(0,4))])].sort().reverse();
+    if(!years.includes(year))year=years[0];
+    const keys=Object.keys(nights).filter(k=>k.startsWith(year)).sort(),c={};
+    let best=0,run=0,site="",prev;
+    for(const k of keys){const s=nights[k],t=Date.parse(k);c[s]=(c[s]||0)+1;run=prev&&t-prev.t===864e5&&s===prev.s?run+1:1;if(run>best){best=run;site=s}prev={t,s}}
+    const top=Object.entries(c).sort((a,b)=>b[1]-a[1]);
+    app.append(h("div",{className:"row"},...years.map(y=>btn(y,()=>{year=y;render()},y===year))),h("h1",{textContent:`Wrapped ${year}`}));
+    if(!top.length)app.append(h("p",{textContent:"Todavía no hay noches."}));
+    else app.append(h("p",{textContent:`${noches(keys.length)} en ${top.length} ${top.length===1?"sitio":"sitios"}. Favorito: ${top[0][0]}. Racha más larga: ${noches(best)} en ${site}.`}),
+      ...top.map(([s,n])=>{const bar=h("div",{className:"bar"});bar.style.cssText=`width:${n/top[0][1]*100}%;background:${color(s)}`;return h("p",{},`${s}: ${noches(n)}`,bar)}));
+  }
+  if(tab==="Familia"){
+    app.append(h("h1",{textContent:"Familia"}),h("p",{textContent:"Para que un familiar vea tus noches, pídele su código y pégalo aquí."}),
+      btn("Copiar mi código",()=>navigator.clipboard.writeText(uid).then(()=>alert("Copiado. Envíaselo a tu familiar."),()=>prompt("Tu código",uid))));
+    const i=h("input",{placeholder:"Código de tu familiar"});
+    app.append(i,btn("Dejar que vea mis noches",()=>{const v=i.value.trim();if(v.length>19&&v!==uid)write({viewers:S.arrayUnion(v)});else alert("Ese código no es válido")},true),
+      h("p",{textContent:`Pueden ver tus noches: ${(me.viewers||[]).length} persona(s).`}),
+      (me.viewers||[]).length?btn("Dejar de compartir con todos",()=>confirm("¿Seguro?")&&write({viewers:[]})):null,
+      h("h1",{textContent:"Su progreso"}));
+    if(!friends.length)app.append(h("p",{textContent:"Aquí aparecerán quienes añadan tu código."}));
+    for(const f of friends){const k=Object.keys(f.nights||{}).sort().pop();app.append(btn(`${f.name} · última: ${k?f.nights[k]:"nada aún"}`,()=>{view=f.id;tab="Inicio";render()}))}
+    app.append(btn("Cerrar sesión",()=>A.signOut(auth)));
+  }
+}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)render()});
+A.onAuthStateChanged(auth,u=>{
+  stops.forEach(f=>f());stops=[];me=null;friends=[];view=null;
+  if(!u)return login();
+  uid=u.uid;app.textContent="Cargando…";
+  const err=()=>app.textContent="No se han podido cargar los datos. Revisa las reglas de Firebase.";
+  stops=[S.onSnapshot(S.doc(db,"users",uid),s=>{if(s.exists()){me=s.data();render()}},err),
+    S.onSnapshot(S.query(S.collection(db,"users"),S.where("viewers","array-contains",uid)),q=>{friends=q.docs.map(d=>({id:d.id,...d.data()}));render()},err)];
+});
+</script></body></html>
